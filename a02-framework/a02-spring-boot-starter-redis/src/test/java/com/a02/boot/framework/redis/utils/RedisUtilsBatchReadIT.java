@@ -20,14 +20,19 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** Run in its own test JVM with -Dtest=RedisUtilsBatchReadIT -Dredis.test.port=... */
+/** Use a dedicated local Redis. Add -Dredis.test.cluster=true for a cluster seed port. */
 @EnabledIfSystemProperty(named = "redis.test.port", matches = "[0-9]+")
 class RedisUtilsBatchReadIT {
 
     @Test
     void readsAPageWithTheStarterCodec() {
         Config config = new Config();
-        config.useSingleServer().setAddress("redis://127.0.0.1:" + System.getProperty("redis.test.port"));
+        String address = "redis://127.0.0.1:" + System.getProperty("redis.test.port");
+        if (Boolean.getBoolean("redis.test.cluster")) {
+            config.useClusterServers().addNodeAddress(address);
+        } else {
+            config.useSingleServer().setAddress(address);
+        }
         new RedisAutoConfiguration().redissonCustomizer(new RedissonProperties()).customize(config);
         RedissonClient client = Redisson.create(config);
         try {
@@ -36,21 +41,23 @@ class RedisUtilsBatchReadIT {
             new SpringUtils().postProcessBeanFactory(factory);
 
             String prefix = "a02:batch:" + UUID.randomUUID() + ":";
+            // Tags 0, 1 and 3 place the keys in slots 13907, 9842 and 1584.
+            String[] groups = {prefix + "{0}:", prefix + "{1}:", prefix + "{3}:"};
             Duration ttl = Duration.ofMinutes(1);
             Map<String, String> expected = new LinkedHashMap<>();
             for (int i = 0; i < 50; i++) {
-                String key = prefix + i;
+                String key = groups[i % groups.length] + i;
                 RedisUtils.setCacheObject(key, "product-" + i, ttl);
                 expected.put(key, RedisUtils.getCacheObject(key));
                 assertEquals("product-" + i, expected.get(key));
             }
-            var list = client.getList(prefix + "list");
+            var list = client.getList(groups[0] + "list");
             list.add("other Redis type");
             list.expire(ttl);
             var keys = new ArrayList<>(expected.keySet());
-            keys.add(prefix + "missing");
-            keys.add(prefix + "list");
-            keys.add(prefix + 0);
+            keys.add(groups[1] + "missing");
+            keys.add(groups[0] + "list");
+            keys.add(groups[0] + 0);
             var original = List.copyOf(keys);
             Map<String, String> actual = RedisUtils.getCacheObjects(keys);
 
@@ -59,7 +66,7 @@ class RedisUtilsBatchReadIT {
             assertTrue(RedisUtils.getCacheObjects(null).isEmpty());
             assertTrue(RedisUtils.getCacheObjects(List.of()).isEmpty());
             assertThrows(NullPointerException.class,
-                    () -> RedisUtils.getCacheObjects(Arrays.asList(prefix + 0, null)));
+                    () -> RedisUtils.getCacheObjects(Arrays.asList(groups[0] + 0, null)));
         } finally {
             client.shutdown();
         }
